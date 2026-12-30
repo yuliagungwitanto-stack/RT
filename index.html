@@ -1619,11 +1619,9 @@
                         for (let i = 0; i < data.length; i += 4) {
                             // Konversi ke grayscale berbobot
                             const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                            // Tingkatkan kontras agar teks & angka lebih tegas
+                            // Tingkatkan kontras secara halus tanpa menghapus teks/angka yang agak pudar
                             let adjusted = ((gray - 128) * contrast) + 128;
-                            if (adjusted > 210) adjusted = 255;
-                            else if (adjusted < 70) adjusted = 0;
-                            else adjusted = Math.max(0, Math.min(255, adjusted));
+                            adjusted = Math.max(0, Math.min(255, adjusted));
                             data[i] = adjusted;
                             data[i + 1] = adjusted;
                             data[i + 2] = adjusted;
@@ -1700,6 +1698,7 @@
             }
             const base64Data = await sourceToBase64Jpeg(source);
             const prompt = `Baca gambar Kartu Keluarga (KK) Indonesia ini dengan sangat teliti.
+Pastikan Anda membaca SELURUH baris anggota keluarga yang ada pada tabel dari baris 1 sampai baris terakhir (JANGAN hanya 1 orang).
 Ekstrak:
 1. Nomor Kartu Keluarga (noKK) - tepat 16 digit angka.
 2. Daftar semua anggota keluarga pada tabel (members), masing-masing berisi:
@@ -1984,8 +1983,8 @@ Kembalikan HANYA JSON valid dengan format:
                 // Abaikan baris header yang memuat label tabel
                 if (/NAMA\s*LENGKAP|TEMPAT\s*LAHIR|TANGGAL\s*LAHIR|JENIS\s*KELAMIN|PENDIDIKAN|JENIS\s*PEKERJAAN/i.test(line)) return;
 
-                // Cari kandidat 16 digit (mengizinkan karakter mirip angka dari OCR)
-                const nikRegex = /([0-9][0-9OoIl|SsBbZz\s]{14,20}[0-9OoIl|SsBbZz])/g;
+                // Cari kandidat 16 digit (mengizinkan spasi/tanda baca/karakter mirip angka dari OCR)
+                const nikRegex = /([0-9OoIl|SsBbZz][0-9OoIl|SsBbZz\s\-\.]{13,22}[0-9OoIl|SsBbZz])/g;
                 let match;
                 let foundNik = '';
                 let nikStart = -1;
@@ -2007,10 +2006,10 @@ Kembalikan HANYA JSON valid dengan format:
 
                 // Ambil bagian sebelum NIK sebagai nama
                 let beforeNik = cleanNamaOCR(line.slice(0, nikStart));
-                // Jika nama kosong di baris ini, coba ambil dari baris sebelumnya
-                if ((!beforeNik || beforeNik.length < 3) && idx > 0) {
+                // Jika nama kosong/terpotong di baris ini, coba ambil dari baris sebelumnya
+                if ((!beforeNik || beforeNik.length < 2) && idx > 0) {
                     const prevCandidate = cleanNamaOCR(rawLines[idx - 1]);
-                    if (prevCandidate.length >= 3 && !/KARTU KELUARGA|NO\.|NAMA|NIK/i.test(prevCandidate)) {
+                    if (prevCandidate.length >= 2 && !/KARTU KELUARGA|NO\.|NAMA|NIK/i.test(prevCandidate)) {
                         beforeNik = prevCandidate;
                     }
                 }

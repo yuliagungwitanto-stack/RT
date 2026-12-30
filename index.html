@@ -435,12 +435,12 @@
                     <div class="mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                         <div class="flex items-center gap-2 text-slate-600">
                             <i class="fa-solid fa-wand-magic-sparkles text-indigo-600"></i>
-                            <span><b>Tips Akurasi Maksimal:</b> Masukkan Gemini API Key (opsional) agar foto/PDF KK dibaca AI secara sangat detail.</span>
+                            <span><b>AI Scan KK Canggih:</b> API Key Gemini disimpan aman di sheet <b>Settings</b> Google Sheets dan terisi otomatis saat data dimuat.</span>
                         </div>
                         <div class="flex items-center gap-2 w-full sm:w-auto">
-                            <input type="password" id="geminiApiKeyInput" placeholder="Tempel API Key Gemini (opsional)" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500 outline-none flex-1 sm:w-64 text-xs">
-                            <button type="button" onclick="isiGeminiApiKey()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs whitespace-nowrap transition flex items-center gap-1.5 shadow-sm">
-                                <i class="fa-solid fa-key"></i> API Key
+                            <input type="password" id="geminiApiKeyInput" placeholder="Tempel API Key Gemini (AIza...)" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500 outline-none flex-1 sm:w-64 text-xs">
+                            <button type="button" onclick="simpanGeminiApiKey()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs whitespace-nowrap transition flex items-center gap-1.5 shadow-sm">
+                                <i class="fa-solid fa-floppy-disk"></i> Simpan Key
                             </button>
                         </div>
                     </div>
@@ -1055,7 +1055,8 @@
             kabupaten: '-',
             provinsi: '-',
             kodepos: '-',
-            logo: ''
+            logo: '',
+            geminiApiKey: ''
         };
 
         let settings = { ...DEFAULT_SETTINGS };
@@ -1343,6 +1344,12 @@
                 if (el) el.value = val;
             });
 
+            // Isi otomatis kolom API Key Gemini dari Google Sheets (sheet Settings)
+            const apiKeyEl = document.getElementById('geminiApiKeyInput');
+            if (apiKeyEl) {
+                apiKeyEl.value = s.geminiApiKey || '';
+            }
+
             // Render Logo di Sidebar, Preview Pengaturan, dan Kop Surat
             const sidebarLogo = document.getElementById('sidebarLogoContainer');
             const previewLogo = document.getElementById('previewLogoBox');
@@ -1375,11 +1382,19 @@
             reader.readAsDataURL(file);
         });
 
-        function isiGeminiApiKey() {
+        async function simpanGeminiApiKey() {
             const input = document.getElementById('geminiApiKeyInput');
             if (!input) return;
-            input.value = 'AQ.Ab8RN6I7KR1X1Skb3-XbEebeI7xMInk4VuOER5KChVl2aHJjrg';
-            showToast('API Key Gemini berhasil diisi!');
+            settings.geminiApiKey = input.value.trim();
+            const ok = await syncToSheet('saveSettings', settings);
+            if (ok) {
+                showToast(
+                    settings.geminiApiKey
+                        ? 'API Key Gemini berhasil disimpan ke Google Sheets!'
+                        : 'API Key Gemini dihapus dari Google Sheets.',
+                    'success'
+                );
+            }
         }
 
         document.getElementById('formPengaturan').addEventListener('submit', function(e) {
@@ -1614,23 +1629,19 @@
                         const data = imgData.data;
                         const contrast = 1.65;
                         for (let i = 0; i < data.length; i += 4) {
-                            // Konversi ke grayscale berbobot untuk menajamkan tinta hitam/biru pada KK
                             const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                            let adjusted = ((gray - 135) * contrast) + 128;
-                            // Binarisasi halus agar noise latar belakang (pattern biru KK) menghilang
-                            if (adjusted > 210) adjusted = 255;
-                            else if (adjusted < 60) adjusted = 0;
-                            else adjusted = Math.max(0, Math.min(255, adjusted));
-                            data[i] = adjusted;
-                            data[i + 1] = adjusted;
-                            data[i + 2] = adjusted;
+                            let v = (gray - 128) * contrast + 128;
+                            if (v > 220) v = 255;
+                            else if (v < 35) v = 0;
+                            v = Math.max(0, Math.min(255, v));
+                            data[i] = v;
+                            data[i + 1] = v;
+                            data[i + 2] = v;
                         }
                         ctx.putImageData(imgData, 0, 0);
-                        if (objectUrl) URL.revokeObjectURL(objectUrl);
                         resolve(canvas);
                     } catch (e) {
-                        if (objectUrl) URL.revokeObjectURL(objectUrl);
-                        resolve(source);
+                        resolve(drawSource);
                     }
                 };
 
@@ -1638,76 +1649,123 @@
                     processCanvas(source, source.width, source.height);
                     return;
                 }
-
-                img.onload = () => processCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+                objectUrl = URL.createObjectURL(source);
+                img.onload = () => {
+                    processCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+                    if (objectUrl) URL.revokeObjectURL(objectUrl);
+                };
                 img.onerror = () => {
                     if (objectUrl) URL.revokeObjectURL(objectUrl);
                     resolve(source);
                 };
-                objectUrl = URL.createObjectURL(source);
                 img.src = objectUrl;
             });
         }
 
-        async function runOcrOnSource(source, statusEl, labelText) {
-            if (!window.Tesseract) {
-                throw new Error('Library OCR (Tesseract.js) belum termuat. Periksa koneksi internet.');
-            }
-            if (statusEl) {
-                statusEl.className = 'mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-medium flex items-center gap-2';
-                statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${labelText} (meningkatkan ketajaman gambar...)</span>`;
-                statusEl.classList.remove('hidden');
-            }
-            const prepared = await preprocessImageForOCR(source);
-            const result = await Tesseract.recognize(prepared, 'ind+eng', {
-                tessedit_pageseg_mode: '6',
-                preserve_interword_spaces: '1',
-                logger: m => {
-                    if (m.status === 'recognizing text' && statusEl) {
-                        const pct = Math.round((m.progress || 0) * 100);
-                        statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${labelText} (${pct}%)</span>`;
-                    }
-                }
-            });
-            return result && result.data && result.data.text ? result.data.text : '';
-        }
-
-        // Helper: Ubah File/Canvas menjadi base64 JPEG untuk Gemini Vision
+        // Helper: Ubah File/Canvas menjadi base64 JPEG resolusi optimal untuk Gemini Vision
         async function sourceToBase64Jpeg(source) {
+            const drawToJpeg = (drawSource, w, h) => {
+                // Pastikan gambar cukup tajam (maks 2400px sisi terpanjang) agar teks kecil pada tabel KK terbaca sempurna
+                const maxSide = 2400;
+                const scale = Math.max(w, h) > maxSide ? (maxSide / Math.max(w, h)) : 1;
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
+                return canvas.toDataURL('image/jpeg', 0.94).split(',')[1];
+            };
+
             if (source instanceof HTMLCanvasElement) {
-                return source.toDataURL('image/jpeg', 0.92).split(',')[1];
+                return drawToJpeg(source, source.width, source.height);
             }
             return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => {
-                    const dataUrl = String(reader.result || '');
-                    resolve(dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl);
+                const img = new Image();
+                const objUrl = URL.createObjectURL(source);
+                img.onload = () => {
+                    try {
+                        const b64 = drawToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+                        URL.revokeObjectURL(objUrl);
+                        resolve(b64);
+                    } catch (e) {
+                        URL.revokeObjectURL(objUrl);
+                        reject(e);
+                    }
                 };
-                reader.onerror = reject;
-                reader.readAsDataURL(source);
+                img.onerror = (err) => {
+                    URL.revokeObjectURL(objUrl);
+                    reject(err);
+                };
+                img.src = objUrl;
             });
+        }
+
+        // Helper: Validasi & auto-koreksi Gender serta Tanggal Lahir menggunakan struktur NIK Indonesia (digit 7-12)
+        function enrichMemberFromNIK(member) {
+            const nik = String(member.nik || '').replace(/[^0-9]/g, '');
+            let gender = member.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
+            let tglLahir = /^\d{4}-\d{2}-\d{2}$/.test(String(member.tglLahir || '').trim()) ? String(member.tglLahir).trim() : '';
+
+            if (nik.length === 16) {
+                let dd = Number(nik.slice(6, 8));
+                const mm = Number(nik.slice(8, 10));
+                const yy = Number(nik.slice(10, 12));
+
+                if (dd > 40 && dd <= 71) {
+                    gender = 'Perempuan';
+                    dd -= 40;
+                } else if (dd >= 1 && dd <= 31) {
+                    gender = 'Laki-laki';
+                }
+
+                if (!tglLahir && dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+                    const currentYY = new Date().getFullYear() % 100;
+                    const fullYear = yy <= currentYY ? 2000 + yy : 1900 + yy;
+                    tglLahir = `${fullYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+                }
+            }
+
+            const validStatuses = ['Kepala Keluarga', 'Istri', 'Anak', 'Lainnya'];
+            const status = validStatuses.includes(member.status) ? member.status : 'Lainnya';
+
+            return {
+                nama: String(member.nama || '').trim().replace(/\s+/g, ' ').toUpperCase(),
+                nik: nik,
+                gender: gender,
+                tglLahir: tglLahir,
+                status: status
+            };
         }
 
         // Ekstraksi KK Akurasi Tinggi menggunakan Gemini Vision API
         async function extractKKWithGeminiAI(source, apiKey, statusEl) {
             if (statusEl) {
                 statusEl.className = 'mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-medium flex items-center gap-2';
-                statusEl.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i><span>Membaca detail KK dengan AI Gemini Vision...</span>`;
+                statusEl.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i><span>AI Gemini Vision sedang menganalisis seluruh baris tabel KK...</span>`;
                 statusEl.classList.remove('hidden');
             }
             const base64Data = await sourceToBase64Jpeg(source);
-            const prompt = `Anda adalah sistem OCR dokumen kependudukan Indonesia dengan akurasi sangat tinggi.
-Tugas: Baca gambar Kartu Keluarga (KK) Indonesia ini secara menyeluruh dari ATAS sampai BAWAH.
-PENTING:
-1. Jangan pernah berhenti di 1 orang. Periksa SELURUH baris bernomor (1, 2, 3, 4, 5, dst.) pada tabel bagian atas (Nama Lengkap, NIK, Jenis Kelamin, Tempat Lahir, Tanggal Lahir) DAN tabel bagian bawah (Status Hubungan Dalam Keluarga).
-2. Ekstrak Nomor Kartu Keluarga (noKK): tepat 16 digit angka (biasanya di bagian atas tengah, di bawah judul "KARTU KELUARGA").
-3. Ekstrak SEMUA anggota keluarga pada tabel (members), masing-masing berisi:
-   - nama: nama lengkap sesuai tulisan dengan spasi yang benar (HURUF BESAR).
-   - nik: tepat 16 digit angka tanpa spasi.
-   - gender: "Laki-laki" atau "Perempuan". (Validasi juga dari digit ke-7 dan ke-8 NIK: jika > 40 maka Perempuan).
-   - tglLahir: tanggal lahir dalam format YYYY-MM-DD (contoh: "1988-05-12"). Jika di KK tertulis DD-MM-YYYY, konversi ke YYYY-MM-DD.
-   - status: "Kepala Keluarga", "Istri", "Anak", atau "Lainnya" (cocokkan berdasarkan nomor urut baris tabel atas dengan tabel bawah).
-4. Kembalikan HANYA JSON valid tanpa markdown/teks lain dengan format persis:
+            const prompt = `Anda adalah pakar OCR & ekstraksi dokumen Kartu Keluarga (KK) Republik Indonesia dengan ketelitian tingkat tinggi.
+Tugas: Baca SELURUH isi foto/dokumen Kartu Keluarga (KK) ini dari ATAS sampai BAWAH meskipun gambar sedikit miring, buram, atau terpotong.
+
+ATURAN WAJIB:
+1. Cari Nomor Kartu Keluarga (noKK): tepat 16 digit angka di bagian atas (di bawah tulisan "KARTU KELUARGA" / sebelah "No.").
+2. Periksa SEMUA baris bernomor (1, 2, 3, 4, 5, 6, dst.) pada:
+   - TABEL ATAS: No, Nama Lengkap, NIK, Jenis Kelamin, Tempat Lahir, Tanggal Lahir, Agama, Pendidikan, Pekerjaan.
+   - TABEL BAWAH: No, Status Perkawinan, Status Hubungan Dalam Keluarga (KEPALA KELUARGA / ISTRI / ANAK / FAMILI LAIN / CUCU / ORANG TUA).
+3. Cocokkan baris ke-N tabel atas dengan baris ke-N tabel bawah secara akurat.
+4. Untuk setiap anggota, kembalikan:
+   - nama: nama lengkap sesuai KK (HURUF BESAR, tanpa nomor urut).
+   - nik: tepat 16 digit angka tanpa spasi/titik.
+   - gender: "Laki-laki" atau "Perempuan" (validasi silang dengan digit ke-7 dan ke-8 NIK: >40 berarti Perempuan).
+   - tglLahir: format YYYY-MM-DD (konversi dari DD-MM-YYYY di KK, atau validasi silang dengan digit 7-12 NIK).
+   - status: petakan ke salah satu dari "Kepala Keluarga", "Istri", "Anak", atau "Lainnya".
+5. Jangan pernah melewatkan baris anggota yang ada.
+6. Kembalikan HANYA JSON murni valid tanpa markdown dengan struktur:
 {"noKK":"...","members":[{"nama":"...","nik":"...","gender":"Laki-laki","tglLahir":"1988-05-12","status":"Kepala Keluarga"}]}`;
 
             // Ambil daftar model aktif langsung dari Google AI agar tidak pernah salah nama model / 404
@@ -1721,9 +1779,9 @@ PENTING:
                         .map(m => String(m.name || '').replace(/^models\//, ''))
                         .filter(name => /gemini/i.test(name) && !/embedding|imagen|image|veo|tts|audio|live|computer-use|robotics|deep-research/i.test(name));
 
-                    // Prioritaskan model flash terbaru, lalu pro
+                    // Prioritaskan model flash/pro terbaru untuk akurasi OCR tabel terbaik
                     available.sort((a, b) => {
-                        const score = (n) => (/flash/i.test(n) ? 10 : 0) + (/2\.5|3\./i.test(n) ? 5 : (/2\.0/i.test(n) ? 4 : (/1\.5/i.test(n) ? 2 : 0)));
+                        const score = (n) => (/flash/i.test(n) ? 10 : (/pro/i.test(n) ? 8 : 0)) + (/3\./i.test(n) ? 6 : (/2\.5/i.test(n) ? 5 : (/2\.0/i.test(n) ? 4 : (/1\.5/i.test(n) ? 2 : 0))));
                         return score(b) - score(a);
                     });
                     modelsToTry = available;
@@ -1732,9 +1790,8 @@ PENTING:
                 console.warn('Gagal mengambil daftar model:', e);
             }
 
-            // Fallback jika ListModels tidak mengembalikan daftar
             if (modelsToTry.length === 0) {
-                modelsToTry = ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+                modelsToTry = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.0-flash', 'gemini-1.5-flash'];
             }
 
             let lastStatus = 0;
@@ -1754,7 +1811,7 @@ PENTING:
                             ]
                         }],
                         generationConfig: {
-                            temperature: 0.1,
+                            temperature: 0.05,
                             responseMimeType: 'application/json'
                         }
                     })
@@ -1765,7 +1822,6 @@ PENTING:
                     break;
                 }
                 lastStatus = res.status;
-                // Jika error bukan 404/429 (misalnya 400 API key salah / 403 akses ditolak), langsung hentikan
                 if (res.status !== 404 && res.status !== 429) {
                     throw new Error(`HTTP ${res.status} saat memanggil Gemini AI (${model})`);
                 }
@@ -1775,19 +1831,34 @@ PENTING:
                 throw new Error(`HTTP ${lastStatus || 404} saat memanggil Gemini AI (tidak ada model yang tersedia untuk API Key ini)`);
             }
             const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-            // Bersihkan pembungkus markdown ```json ... ``` jika model mengembalikannya
             const cleanJsonText = String(rawText).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
             const parsed = JSON.parse(cleanJsonText);
             return {
                 noKK: String(parsed.noKK || '').replace(/[^0-9]/g, ''),
-                members: Array.isArray(parsed.members) ? parsed.members.map(m => ({
-                    nama: String(m.nama || '').trim().toUpperCase(),
-                    nik: String(m.nik || '').replace(/[^0-9]/g, ''),
-                    gender: m.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
-                    tglLahir: /^\d{4}-\d{2}-\d{2}$/.test(String(m.tglLahir || '').trim()) ? String(m.tglLahir).trim() : '',
-                    status: ['Kepala Keluarga', 'Istri', 'Anak', 'Lainnya'].includes(m.status) ? m.status : 'Lainnya'
-                })) : []
+                members: Array.isArray(parsed.members) ? parsed.members.map(enrichMemberFromNIK) : []
             };
+        }
+
+        // Jalankan OCR lokal menggunakan Tesseract.js pada File gambar atau Canvas
+        async function runOcrOnSource(source, statusEl, message = 'Memindai teks dengan OCR...') {
+            if (!window.Tesseract) {
+                throw new Error('Library OCR (Tesseract.js) belum termuat. Periksa koneksi internet.');
+            }
+            if (statusEl) {
+                statusEl.className = 'mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-medium flex items-center gap-2';
+                statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${message}</span>`;
+                statusEl.classList.remove('hidden');
+            }
+            const processedSource = await preprocessImageForOCR(source);
+            const result = await Tesseract.recognize(processedSource, 'ind+eng', {
+                logger: (m) => {
+                    if (statusEl && m.status === 'recognizing text' && typeof m.progress === 'number') {
+                        const pct = Math.round(m.progress * 100);
+                        statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${message} (${pct}%)</span>`;
+                    }
+                }
+            });
+            return (result && result.data && result.data.text) ? result.data.text : '';
         }
 
         async function handleUploadKKPdf(event) {
@@ -1982,15 +2053,12 @@ PENTING:
             }
 
             // 2. Ekstrak anggota keluarga dari baris yang memuat 16 digit NIK
-            // Gunakan regex global yang lebih toleran terhadap karakter pemisah/spasi hasil OCR lokal
             const members = [];
             const seenNik = new Set();
 
             rawLines.forEach((line, idx) => {
-                // Abaikan baris header yang memuat label tabel
-                if (/NAMA\s*LENGKAP|TEMPAT\s*LAHIR|TANGGAL\s*LAHIR|JENIS\s*KELAMIN|PENDIDIKAN|JENIS\s*PEKERJAAN/i.test(line)) return;
+                if (/NAMA\s*LENGKAP|TEMPAT\s*LAHIR|TANGGAL\s*LAHIR|JENIS\s*KELAMIN|PENDIDIKAN|JENIS\s*PEKERJAAN|STATUS\s*PERKAWINAN/i.test(line)) return;
 
-                // Cari kandidat 16 digit (mengizinkan spasi/tanda baca/karakter mirip angka dari OCR)
                 const nikRegex = /([0-9OoIl|SsBbZz][0-9OoIl|SsBbZz\s\-\.]{13,24}[0-9OoIl|SsBbZz])/g;
                 let match;
 
@@ -2004,9 +2072,7 @@ PENTING:
                     if (foundNik === noKK && /NO\.?\s*[:\-]?|KARTU\s*KELUARGA/i.test(line)) continue;
                     if (seenNik.has(foundNik)) continue;
 
-                    // Ambil bagian sebelum NIK sebagai nama
                     let beforeNik = cleanNamaOCR(line.slice(0, nikStart));
-                    // Jika nama kosong/terpotong di baris ini, coba ambil dari baris sebelumnya
                     if ((!beforeNik || beforeNik.length < 2) && idx > 0) {
                         const prevCandidate = cleanNamaOCR(rawLines[idx - 1]);
                         if (prevCandidate.length >= 2 && !/KARTU KELUARGA|NO\.|NAMA|NIK/i.test(prevCandidate)) {
@@ -2015,16 +2081,12 @@ PENTING:
                     }
                     if (!beforeNik || beforeNik.length < 2) continue;
 
-                    // Deteksi jenis kelamin & status dari teks setelah NIK (termasuk baris berikutnya jika terpotong)
                     const afterContext = (line.slice(nikEnd) + ' ' + (rawLines[idx + 1] || '')).toUpperCase();
                     let gender = 'Laki-laki';
                     if (/PEREMPUAN|WANITA|\bP\b/.test(afterContext) && !/LAKI/.test(afterContext)) {
                         gender = 'Perempuan';
-                    } else if (/PEREMPUAN/.test(afterContext)) {
-                        gender = 'Perempuan';
                     }
 
-                    // Deteksi otomatis jenis kelamin & tanggal lahir dari digit 7-12 NIK jika tanggal lahir tidak terbaca teks
                     let tglLahir = '';
                     const dateMatch = afterContext.match(/(\d{2})[-\/](\d{2})[-\/](\d{4})/);
                     if (dateMatch) {
@@ -2035,20 +2097,6 @@ PENTING:
                             tglLahir = `${yyyy}-${mm}-${dd}`;
                         }
                     }
-                    if (!tglLahir && foundNik.length === 16) {
-                        let ddNik = Number(foundNik.slice(6, 8));
-                        const mmNik = Number(foundNik.slice(8, 10));
-                        let yyNik = Number(foundNik.slice(10, 12));
-                        if (ddNik > 40) {
-                            gender = 'Perempuan';
-                            ddNik -= 40;
-                        }
-                        if (ddNik >= 1 && ddNik <= 31 && mmNik >= 1 && mmNik <= 12) {
-                            const currentYY = new Date().getFullYear() % 100;
-                            const fullYear = yyNik <= currentYY ? 2000 + yyNik : 1900 + yyNik;
-                            tglLahir = `${fullYear}-${String(mmNik).padStart(2, '0')}-${String(ddNik).padStart(2, '0')}`;
-                        }
-                    }
 
                     let status = members.length === 0 ? 'Kepala Keluarga' : 'Lainnya';
                     if (/KEPALA\s*KELUARGA/.test(afterContext)) status = 'Kepala Keluarga';
@@ -2057,13 +2105,14 @@ PENTING:
                     else if (/SUAMI/.test(afterContext)) status = 'Kepala Keluarga';
 
                     seenNik.add(foundNik);
-                    members.push({
-                        nama: beforeNik.toUpperCase(),
+                    // Gunakan enrichMemberFromNIK agar Gender & Tgl Lahir otomatis tervalidasi silang dari digit 7-12 NIK
+                    members.push(enrichMemberFromNIK({
+                        nama: beforeNik,
                         nik: foundNik,
                         gender: gender,
                         tglLahir: tglLahir,
                         status: status
-                    });
+                    }));
                     break;
                 }
             });
@@ -2673,48 +2722,32 @@ PENTING:
                         const angsuranPokok = pokok / 10;
                         const jasa = pokok * 0.01;
                         const pendingTambah = Number(pendingBayarSP[k.id]) || 0;
-                        const isPending = pendingTambah > 0;
-                        const isLunas = (Number(k.angsuranKe) || 0) >= 10;
-                        const isPendingHapus = Boolean(pendingHapusLunasSP[k.id]);
-                        const angsuranKeTampil = Math.min(10, (Number(k.angsuranKe) || 0) + pendingTambah);
+                        const currentKe = Number(k.angsuranKe) || 0;
+                        const displayKe = currentKe + pendingTambah;
+                        const isLunas = currentKe >= 10;
+                        const isMarkedHapus = Boolean(pendingHapusLunasSP[k.id]);
                         const totalAngsuran = angsuranPokok + jasa;
-                        const sisaPinjamanTampil = totalAngsuran * Math.max(0, 10 - angsuranKeTampil);
-
-                        let rowClass = 'hover:bg-slate-50/80';
-                        let badgeClass = 'bg-indigo-100 text-indigo-700';
-                        if (isPending || isPendingHapus) {
-                            rowClass = 'bg-blue-500/15 hover:bg-blue-500/20';
-                            badgeClass = 'bg-blue-600 text-white';
-                        } else if (isLunas) {
-                            rowClass = 'bg-rose-500/15 hover:bg-rose-500/20';
-                            badgeClass = 'bg-rose-600 text-white';
-                        }
-
-                        let actionBtn = '';
-                        if (isLunas) {
-                            actionBtn = `<span class="px-3 py-1.5 rounded-lg ${isPendingHapus ? 'bg-blue-600' : 'bg-rose-500'} text-white text-xs font-bold">${isPendingHapus ? 'Siap Hapus' : 'Lunas'}</span>`;
-                        } else {
-                            actionBtn = `
-                                <button onclick="bayarAngsuranSP(${k.id})" class="px-3 py-1.5 rounded-lg ${isPending ? 'bg-blue-600 hover:bg-blue-700' : 'bg-emerald-500 hover:bg-emerald-600'} text-white text-xs font-bold transition" title="Tandai Bayar Angsuran">
-                                    <i class="fa-solid ${isPending ? 'fa-check' : 'fa-plus'}"></i> ${isPending ? 'Siap Upload' : 'Bayar'}
-                                </button>
-                            `;
-                        }
-
+                        const sisaKas = totalAngsuran * Math.max(0, 10 - currentKe);
+                        const rowClass = isMarkedHapus
+                            ? 'bg-blue-500/15'
+                            : (isLunas ? 'bg-emerald-50/70' : (pendingTambah > 0 ? 'bg-amber-50/70' : 'hover:bg-slate-50/80'));
                         return `
                             <tr class="${rowClass} transition">
-                                <td class="py-3.5 px-4 text-center text-slate-500 font-semibold">${idx + 1}</td>
-                                <td class="py-3.5 px-4 font-bold text-slate-800">${k.nama || '-'}</td>
-                                <td class="py-3.5 px-4 text-right font-semibold text-slate-700">${formatRupiah(pokok)}</td>
-                                <td class="py-3.5 px-4 text-right text-slate-700">${formatRupiah(angsuranPokok)}</td>
-                                <td class="py-3.5 px-4 text-right text-amber-600 font-semibold">${formatRupiah(jasa)}</td>
-                                <td class="py-3.5 px-4 text-center">
-                                    <span class="px-2.5 py-1 rounded-full text-xs font-extrabold ${badgeClass}">${angsuranKeTampil} / 10</span>
+                                <td class="py-3 px-4 text-center text-slate-500 font-bold">${idx + 1}</td>
+                                <td class="py-3 px-4 font-bold text-slate-800">${k.nama || '-'}</td>
+                                <td class="py-3 px-4 text-right font-semibold text-slate-700">${formatRupiah(pokok)}</td>
+                                <td class="py-3 px-4 text-right text-slate-600">${formatRupiah(angsuranPokok)}</td>
+                                <td class="py-3 px-4 text-right text-slate-600">${formatRupiah(jasa)}</td>
+                                <td class="py-3 px-4 text-center font-bold ${isLunas ? 'text-emerald-700' : (pendingTambah > 0 ? 'text-amber-600' : 'text-indigo-700')}">
+                                    ${displayKe} / 10
                                 </td>
-                                <td class="py-3.5 px-4 text-right font-extrabold text-emerald-700">${formatRupiah(totalAngsuran)}</td>
-                                <td class="py-3.5 px-4 text-right font-extrabold text-rose-600">${formatRupiah(sisaPinjamanTampil)}</td>
-                                <td class="py-3.5 px-4 text-center whitespace-nowrap">
-                                    ${actionBtn}
+                                <td class="py-3 px-4 text-right font-bold text-purple-700">${formatRupiah(totalAngsuran)}</td>
+                                <td class="py-3 px-4 text-right font-bold text-rose-600">${formatRupiah(sisaKas)}</td>
+                                <td class="py-3 px-4 text-center whitespace-nowrap">
+                                    ${isLunas
+                                        ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold">Lunas</span>`
+                                        : `<button onclick="bayarAngsuranSP(${k.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${pendingTambah > 0 ? 'bg-amber-500 hover:bg-amber-600 text-white' : 'bg-indigo-100 hover:bg-indigo-200 text-indigo-700'}">${pendingTambah > 0 ? 'Batal' : 'Bayar'}</button>`
+                                    }
                                 </td>
                             </tr>
                         `;

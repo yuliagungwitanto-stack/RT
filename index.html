@@ -1802,32 +1802,47 @@ Kembalikan HANYA JSON valid dengan format:
 
             try {
                 let extracted = { noKK: '', members: [] };
+                let aiErrorMsg = '';
 
-                // Jika API Key Gemini diisi, langsung gunakan AI Vision (jauh lebih akurat untuk PDF, JPG, PNG)
+                // Jika API Key Gemini diisi, coba gunakan AI Vision terlebih dahulu
                 if (geminiKey) {
-                    if (isImage) {
-                        extracted = await extractKKWithGeminiAI(file, geminiKey, statusEl);
-                    } else if (window.pdfjsLib) {
-                        const arrayBuffer = await file.arrayBuffer();
-                        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                        const allMembers = [];
-                        let foundNoKK = '';
-                        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-                            const page = await pdf.getPage(pageNum);
-                            const viewport = page.getViewport({ scale: 2.2 });
-                            const canvas = document.createElement('canvas');
-                            canvas.width = viewport.width;
-                            canvas.height = viewport.height;
-                            const ctx = canvas.getContext('2d');
-                            await page.render({ canvasContext: ctx, viewport }).promise;
-                            const pageRes = await extractKKWithGeminiAI(canvas, geminiKey, statusEl);
-                            if (!foundNoKK && pageRes.noKK) foundNoKK = pageRes.noKK;
-                            pageRes.members.forEach(m => allMembers.push(m));
+                    try {
+                        if (isImage) {
+                            extracted = await extractKKWithGeminiAI(file, geminiKey, statusEl);
+                        } else if (window.pdfjsLib) {
+                            const arrayBuffer = await file.arrayBuffer();
+                            const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                            const allMembers = [];
+                            let foundNoKK = '';
+                            for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                                const page = await pdf.getPage(pageNum);
+                                const viewport = page.getViewport({ scale: 2.2 });
+                                const canvas = document.createElement('canvas');
+                                canvas.width = viewport.width;
+                                canvas.height = viewport.height;
+                                const ctx = canvas.getContext('2d');
+                                await page.render({ canvasContext: ctx, viewport }).promise;
+                                const pageRes = await extractKKWithGeminiAI(canvas, geminiKey, statusEl);
+                                if (!foundNoKK && pageRes.noKK) foundNoKK = pageRes.noKK;
+                                pageRes.members.forEach(m => allMembers.push(m));
+                            }
+                            extracted = { noKK: foundNoKK, members: allMembers };
                         }
-                        extracted = { noKK: foundNoKK, members: allMembers };
+                    } catch (aiErr) {
+                        // Jika API Key tidak valid (401/403) atau gagal, otomatis fallback ke OCR lokal
+                        aiErrorMsg = aiErr.message || 'API Key Gemini tidak valid';
+                        console.warn('Gemini AI gagal, beralih ke OCR lokal:', aiErr);
+                        if (statusEl) {
+                            statusEl.className = 'mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2';
+                            statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Gemini AI tidak dapat digunakan (${aiErrorMsg}). Otomatis beralih ke pembacaan OCR lokal...</span>`;
+                            statusEl.classList.remove('hidden');
+                        }
+                        extracted = { noKK: '', members: [] };
                     }
-                } else {
-                    // Fallback offline: PDF.js + Tesseract.js
+                }
+
+                // Fallback otomatis ke PDF.js + Tesseract.js jika API Key kosong atau Gemini AI gagal
+                if (extracted.members.length === 0) {
                     let fullText = '';
 
                     if (isImage) {
@@ -1891,13 +1906,15 @@ Kembalikan HANYA JSON valid dengan format:
                 if (extracted.members.length === 0) {
                     if (statusEl) {
                         statusEl.className = 'mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2';
-                        statusEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i><span>Data NIK/anggota belum terbaca jelas. Coba gunakan foto/gambar KK yang lebih tajam, terang, atau isi API Key Gemini untuk hasil AI yang jauh lebih akurat.</span>`;
+                        const infoAi = aiErrorMsg ? ` (Gemini AI gagal: ${aiErrorMsg})` : '';
+                        statusEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i><span>Data NIK/anggota belum terbaca jelas${infoAi}. Gunakan foto/gambar KK yang lebih tajam & terang, atau masukkan API Key Gemini yang valid (awalan <b>AIza...</b>).</span>`;
                     }
                     showToast('Data anggota tidak terbaca dari file ini.', 'info');
                 } else {
                     if (statusEl) {
                         statusEl.className = 'mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2';
-                        statusEl.innerHTML = `<i class="fa-solid fa-circle-check"></i><span>Berhasil membaca KK <b>${extracted.noKK || '-'}</b>: ditemukan <b>${extracted.members.length}</b> anggota. Silakan periksa di jendela pratinjau.</span>`;
+                        const modeInfo = aiErrorMsg ? ' via OCR lokal' : (geminiKey ? ' via Gemini AI' : ' via OCR lokal');
+                        statusEl.innerHTML = `<i class="fa-solid fa-circle-check"></i><span>Berhasil membaca KK <b>${extracted.noKK || '-'}</b>${modeInfo}: ditemukan <b>${extracted.members.length}</b> anggota. Silakan periksa di jendela pratinjau.</span>`;
                     }
                     bukaKKPreviewModal(extracted.noKK, extracted.members);
                 }

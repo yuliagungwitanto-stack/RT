@@ -1697,18 +1697,20 @@
                 statusEl.classList.remove('hidden');
             }
             const base64Data = await sourceToBase64Jpeg(source);
-            const prompt = `Baca gambar Kartu Keluarga (KK) Indonesia ini dengan sangat teliti.
-Pastikan Anda membaca SELURUH baris anggota keluarga yang ada pada tabel dari baris 1 sampai baris terakhir (JANGAN hanya 1 orang).
-Ekstrak:
-1. Nomor Kartu Keluarga (noKK) - tepat 16 digit angka.
-2. Daftar semua anggota keluarga pada tabel (members), masing-masing berisi:
-   - nama (HURUF BESAR, sesuai tulisan)
-   - nik (tepat 16 digit angka)
-   - gender ("Laki-laki" atau "Perempuan")
-   - tglLahir (tanggal lahir dalam format YYYY-MM-DD, contoh: "1988-05-12")
-   - status ("Kepala Keluarga", "Istri", "Anak", atau "Lainnya")
-Kembalikan HANYA JSON valid dengan format:
+            const prompt = `Anda adalah sistem OCR dokumen kependudukan Indonesia dengan akurasi sangat tinggi.
+Tugas: Baca gambar Kartu Keluarga (KK) Indonesia ini secara menyeluruh dari ATAS sampai BAWAH.
+PENTING:
+1. Jangan pernah berhenti di 1 orang. Periksa SELURUH baris bernomor (1, 2, 3, 4, 5, dst.) pada tabel bagian atas (Nama Lengkap, NIK, Jenis Kelamin, Tempat Lahir, Tanggal Lahir) DAN tabel bagian bawah (Status Hubungan Dalam Keluarga).
+2. Ekstrak Nomor Kartu Keluarga (noKK): tepat 16 digit angka (biasanya di bagian atas tengah, di bawah judul "KARTU KELUARGA").
+3. Ekstrak SEMUA anggota keluarga pada tabel (members), masing-masing berisi:
+   - nama: nama lengkap sesuai tulisan dengan spasi yang benar (HURUF BESAR).
+   - nik: tepat 16 digit angka.
+   - gender: "Laki-laki" atau "Perempuan".
+   - tglLahir: tanggal lahir dalam format YYYY-MM-DD (contoh: "1988-05-12"). Jika di KK tertulis DD-MM-YYYY, konversi ke YYYY-MM-DD.
+   - status: "Kepala Keluarga", "Istri", "Anak", atau "Lainnya" (cocokkan berdasarkan nomor urut baris tabel atas dengan tabel bawah).
+4. Kembalikan HANYA JSON valid tanpa markdown/teks lain dengan format persis:
 {"noKK":"...","members":[{"nama":"...","nik":"...","gender":"Laki-laki","tglLahir":"1988-05-12","status":"Kepala Keluarga"}]}`;
+
             // Ambil daftar model aktif langsung dari Google AI agar tidak pernah salah nama model / 404
             let modelsToTry = [];
             try {
@@ -1752,7 +1754,10 @@ Kembalikan HANYA JSON valid dengan format:
                                 { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
                             ]
                         }],
-                        generationConfig: { responseMimeType: 'application/json' }
+                        generationConfig: {
+                            temperature: 0.1,
+                            responseMimeType: 'application/json'
+                        }
                     })
                 });
 
@@ -1770,8 +1775,10 @@ Kembalikan HANYA JSON valid dengan format:
             if (!data) {
                 throw new Error(`HTTP ${lastStatus || 404} saat memanggil Gemini AI (tidak ada model yang tersedia untuk API Key ini)`);
             }
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-            const parsed = JSON.parse(text);
+            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+            // Bersihkan pembungkus markdown ```json ... ``` jika model mengembalikannya
+            const cleanJsonText = String(rawText).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+            const parsed = JSON.parse(cleanJsonText);
             return {
                 noKK: String(parsed.noKK || '').replace(/[^0-9]/g, ''),
                 members: Array.isArray(parsed.members) ? parsed.members.map(m => ({
@@ -1976,6 +1983,7 @@ Kembalikan HANYA JSON valid dengan format:
             }
 
             // 2. Ekstrak anggota keluarga dari baris yang memuat 16 digit NIK
+            // Gunakan regex global yang lebih toleran terhadap karakter pemisah/spasi hasil OCR lokal
             const members = [];
             const seenNik = new Set();
 
@@ -1984,71 +1992,81 @@ Kembalikan HANYA JSON valid dengan format:
                 if (/NAMA\s*LENGKAP|TEMPAT\s*LAHIR|TANGGAL\s*LAHIR|JENIS\s*KELAMIN|PENDIDIKAN|JENIS\s*PEKERJAAN/i.test(line)) return;
 
                 // Cari kandidat 16 digit (mengizinkan spasi/tanda baca/karakter mirip angka dari OCR)
-                const nikRegex = /([0-9OoIl|SsBbZz][0-9OoIl|SsBbZz\s\-\.]{13,22}[0-9OoIl|SsBbZz])/g;
+                const nikRegex = /([0-9OoIl|SsBbZz][0-9OoIl|SsBbZz\s\-\.]{13,24}[0-9OoIl|SsBbZz])/g;
                 let match;
-                let foundNik = '';
-                let nikStart = -1;
-                let nikEnd = -1;
 
                 while ((match = nikRegex.exec(line)) !== null) {
                     const digits = normalizeDigits(match[1]);
-                    if (digits.length === 16) {
-                        foundNik = digits;
-                        nikStart = match.index;
-                        nikEnd = match.index + match[1].length;
-                        break;
+                    if (digits.length !== 16) continue;
+                    const foundNik = digits;
+                    const nikStart = match.index;
+                    const nikEnd = match.index + match[1].length;
+
+                    if (foundNik === noKK && /NO\.?\s*[:\-]?|KARTU\s*KELUARGA/i.test(line)) continue;
+                    if (seenNik.has(foundNik)) continue;
+
+                    // Ambil bagian sebelum NIK sebagai nama
+                    let beforeNik = cleanNamaOCR(line.slice(0, nikStart));
+                    // Jika nama kosong/terpotong di baris ini, coba ambil dari baris sebelumnya
+                    if ((!beforeNik || beforeNik.length < 2) && idx > 0) {
+                        const prevCandidate = cleanNamaOCR(rawLines[idx - 1]);
+                        if (prevCandidate.length >= 2 && !/KARTU KELUARGA|NO\.|NAMA|NIK/i.test(prevCandidate)) {
+                            beforeNik = prevCandidate;
+                        }
                     }
-                }
+                    if (!beforeNik || beforeNik.length < 2) continue;
 
-                if (!foundNik) return;
-                if (foundNik === noKK && /NO\.?\s*[:\-]?|KARTU\s*KELUARGA/i.test(line)) return;
-                if (seenNik.has(foundNik)) return;
-
-                // Ambil bagian sebelum NIK sebagai nama
-                let beforeNik = cleanNamaOCR(line.slice(0, nikStart));
-                // Jika nama kosong/terpotong di baris ini, coba ambil dari baris sebelumnya
-                if ((!beforeNik || beforeNik.length < 2) && idx > 0) {
-                    const prevCandidate = cleanNamaOCR(rawLines[idx - 1]);
-                    if (prevCandidate.length >= 2 && !/KARTU KELUARGA|NO\.|NAMA|NIK/i.test(prevCandidate)) {
-                        beforeNik = prevCandidate;
+                    // Deteksi jenis kelamin & status dari teks setelah NIK (termasuk baris berikutnya jika terpotong)
+                    const afterContext = (line.slice(nikEnd) + ' ' + (rawLines[idx + 1] || '')).toUpperCase();
+                    let gender = 'Laki-laki';
+                    if (/PEREMPUAN|WANITA|\bP\b/.test(afterContext) && !/LAKI/.test(afterContext)) {
+                        gender = 'Perempuan';
+                    } else if (/PEREMPUAN/.test(afterContext)) {
+                        gender = 'Perempuan';
                     }
-                }
-                if (!beforeNik || beforeNik.length < 2) return;
 
-                // Deteksi jenis kelamin & status dari teks setelah NIK (termasuk baris berikutnya jika terpotong)
-                const afterContext = (line.slice(nikEnd) + ' ' + (rawLines[idx + 1] || '')).toUpperCase();
-                let gender = 'Laki-laki';
-                if (/PEREMPUAN|WANITA|\bP\b/.test(afterContext) && !/LAKI/.test(afterContext)) {
-                    gender = 'Perempuan';
-                } else if (/PEREMPUAN/.test(afterContext)) {
-                    gender = 'Perempuan';
-                }
-
-                let status = members.length === 0 ? 'Kepala Keluarga' : 'Lainnya';
-                if (/KEPALA\s*KELUARGA/.test(afterContext)) status = 'Kepala Keluarga';
-                else if (/ISTRI/.test(afterContext)) status = 'Istri';
-                else if (/ANAK/.test(afterContext)) status = 'Anak';
-                else if (/SUAMI/.test(afterContext)) status = 'Kepala Keluarga';
-
-                let tglLahir = '';
-                const dateMatch = afterContext.match(/(\d{2})[-\/](\d{2})[-\/](\d{4})/);
-                if (dateMatch) {
-                    const dd = dateMatch[1];
-                    const mm = dateMatch[2];
-                    const yyyy = dateMatch[3];
-                    if (Number(dd) >= 1 && Number(dd) <= 31 && Number(mm) >= 1 && Number(mm) <= 12) {
-                        tglLahir = `${yyyy}-${mm}-${dd}`;
+                    // Deteksi otomatis jenis kelamin & tanggal lahir dari digit 7-12 NIK jika tanggal lahir tidak terbaca teks
+                    let tglLahir = '';
+                    const dateMatch = afterContext.match(/(\d{2})[-\/](\d{2})[-\/](\d{4})/);
+                    if (dateMatch) {
+                        const dd = dateMatch[1];
+                        const mm = dateMatch[2];
+                        const yyyy = dateMatch[3];
+                        if (Number(dd) >= 1 && Number(dd) <= 31 && Number(mm) >= 1 && Number(mm) <= 12) {
+                            tglLahir = `${yyyy}-${mm}-${dd}`;
+                        }
                     }
-                }
+                    if (!tglLahir && foundNik.length === 16) {
+                        let ddNik = Number(foundNik.slice(6, 8));
+                        const mmNik = Number(foundNik.slice(8, 10));
+                        let yyNik = Number(foundNik.slice(10, 12));
+                        if (ddNik > 40) {
+                            gender = 'Perempuan';
+                            ddNik -= 40;
+                        }
+                        if (ddNik >= 1 && ddNik <= 31 && mmNik >= 1 && mmNik <= 12) {
+                            const currentYY = new Date().getFullYear() % 100;
+                            const fullYear = yyNik <= currentYY ? 2000 + yyNik : 1900 + yyNik;
+                            tglLahir = `${fullYear}-${String(mmNik).padStart(2, '0')}-${String(ddNik).padStart(2, '0')}`;
+                        }
+                    }
 
-                seenNik.add(foundNik);
-                members.push({
-                    nama: beforeNik.toUpperCase(),
-                    nik: foundNik,
-                    gender: gender,
-                    tglLahir: tglLahir,
-                    status: status
-                });
+                    let status = members.length === 0 ? 'Kepala Keluarga' : 'Lainnya';
+                    if (/KEPALA\s*KELUARGA/.test(afterContext)) status = 'Kepala Keluarga';
+                    else if (/ISTRI/.test(afterContext)) status = 'Istri';
+                    else if (/ANAK/.test(afterContext)) status = 'Anak';
+                    else if (/SUAMI/.test(afterContext)) status = 'Kepala Keluarga';
+
+                    seenNik.add(foundNik);
+                    members.push({
+                        nama: beforeNik.toUpperCase(),
+                        nik: foundNik,
+                        gender: gender,
+                        tglLahir: tglLahir,
+                        status: status
+                    });
+                    break;
+                }
             });
 
             return { noKK, members };
